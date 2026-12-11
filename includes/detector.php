@@ -212,6 +212,11 @@ function devdbotp_evaluate($ctx)
         }
     }
 
+    // What THIS request and THIS address earned by themselves, for the reputation count (devdbotp_engine): being on the
+    // repeat-offender list already, or coming from a network that others flagged (trap, Bot Radar by network), says
+    // nothing new about the address. Counted, they made offenders of ordinary visitors and kept old entries alive.
+    $own_final = $final;
+
     // ---- IP reputation: a repeat offender is acted on even on an otherwise-clean request ----
     if (!empty($ctx['ip_repeat_offender'])) {
         $act = isset($ctx['repeat_offender_action']) ? $ctx['repeat_offender_action'] : 'block';
@@ -227,6 +232,7 @@ function devdbotp_evaluate($ctx)
         if ($act !== 'allow' && $act !== 'off' && isset($severity[$act])) {
             $labels[] = 'behavior';
             if ($severity[$act] > $severity[$final]) { $final = $act; }
+            if ($severity[$act] > $severity[$own_final]) { $own_final = $act; }
         }
     }
 
@@ -236,6 +242,7 @@ function devdbotp_evaluate($ctx)
         if ($act !== 'allow' && $act !== 'off' && isset($severity[$act])) {
             $labels[] = 'fleet';
             if ($severity[$act] > $severity[$final]) { $final = $act; }
+            if (!empty($ctx['ip_fleet']) && $severity[$act] > $severity[$own_final]) { $own_final = $act; } // the address itself is listed
         }
     }
 
@@ -270,7 +277,9 @@ function devdbotp_evaluate($ctx)
 
     $score_map = array('allow' => 0, 'off' => 0, 'log' => 40, 'challenge' => 70, 'block' => 100);
     $reason = empty($labels) ? 'No bot signals' : implode(', ', $labels);
-    return devdbotp_result($category, $score_map[$final], $labels, $final, $reason);
+    $out = devdbotp_result($category, $score_map[$final], $labels, $final, $reason);
+    $out['own_action'] = $own_final;
+    return $out;
 }
 
 function devdbotp_result($category, $score, $labels, $action, $reason)

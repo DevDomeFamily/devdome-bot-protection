@@ -2,13 +2,13 @@
 Contributors: devdome
 Tags: bot blocker, block ai crawlers, bad bots, crawler control, bot traffic
 Requires at least: 6.2
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.0.6
+Stable tag: 1.1.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Block bad bots, control AI crawlers and review bot traffic with local detection and configurable rules, without CAPTCHAs.
+Free. Block bad bots, control AI crawlers and review bot traffic with local detection and configurable rules, without CAPTCHAs.
 
 == Description ==
 
@@ -90,7 +90,7 @@ Anonymize IPs shortens addresses stored in new events and sessions to an IPv4 /2
 
 Events, sessions and reputation records are kept for 90 days on every site. Daily totals remain for 3 years; hourly totals are pruned after about 2 days. Retention is not configurable.
 
-The WordPress personal data exporter finds matching events using comment IP addresses associated with the requested email address or user. The eraser also removes matching sessions and reputation rows and updates offender lists. Only exact addresses are matched: rows shortened by Anonymize IPs cover several visitors and are neither exported nor erased. Without matching comment addresses, these tools cannot identify the person's records. Suggested privacy-policy text is provided.
+Security records are stored by IP address only, and an address can be shared by several people. The WordPress personal data exporter therefore exports no records, and the eraser deletes none: when records exist for the comment IP addresses of the requested email address or user, the erasure request is told that they were kept and after how many days they are deleted automatically. Suggested privacy-policy text is provided.
 
 Clear Statistics in Settings requires typing CLEAR. It permanently removes events, sessions, learned offender history, lifetime counters and daily and hourly totals. Settings, custom rules, Known Bots choices and the account connection remain. Connected sites also request clearing the dashboard's daily totals, retrying until acknowledged.
 
@@ -284,6 +284,22 @@ Those two build inputs are not included in the distributed package. Ask for them
 
 == Changelog ==
 
+= 1.1.0 =
+* Shared DevDome library 1.7.18.
+* Repeat offenders: only what an address did itself counts against it. A visit that was flagged because its network is on Bot Radar or was caught at the trap, or because the address is already listed, adds nothing to its record.
+* Block counts expire: a block is forgotten 90 days after it happened, also for an address that keeps visiting. Before, old blocks stayed for as long as the address was seen.
+* Privacy tools: records are stored by IP address only, and an address can be shared by several people. The personal data exporter exports no records and the eraser deletes none; an erasure request is told that the records were kept and when they expire.
+* Sessions use the visitor address the engine checks (trusted proxies honoured), and a trusted proxy's own address is never flagged.
+* Paths with encoded letters (for example /caf%C3%A9/) are matched as written instead of losing the encoded part.
+* Only real trap hits flag a network from the honeypot.
+* The Trusted Proxies setting is part of settings export, import and the settings ability.
+* A large CSV export no longer stops when an output buffer cannot be closed.
+* A later hit without a country or a network keeps the ones already stored for the address.
+* A new install no longer puts the OpenAI search bot and the ChatGPT user agent on the blocked list. Sites that already have them keep them.
+* The site's own settings export can always be imported again.
+* Request paths with three or more parts are shown in full in the answers of the abilities.
+* Result messages no longer come back after a reload.
+
 = 1.0.6 =
 * Shared DevDome library 1.7.17: the connect beacon's flood guard counts an IPv6 visitor per /64 network, and the one-click install of another DevDome plugin verifies the downloaded package against the published checksum before installing.
 * Hardening (security review): a crawler claiming Google, Bing, Apple or OpenAI is verified against their published address lists only (no DNS); reverse-DNS checks for the others are limited to 30 a minute and a failed network is remembered per /24 or /64; ASN lookups are cached per IPv6 /64 and limited to 60 a minute; a network is flagged from the honeypot only after hits on two different days, one logged hit per address per 10 minutes; Bot Radar reports from a connected site carry the site token; the CSV export guard covers leading spaces, byte-order marks and the pipe character; the recent-events ability names the visitor-written fields as untrusted and caps the user agent at 200 characters.
@@ -340,6 +356,9 @@ Those two build inputs are not included in the distributed package. Ask for them
 * First public release.
 
 == Upgrade Notice ==
+
+= 1.1.0 =
+Fairer repeat-offender counting, block counts that expire after 90 days, and the shared DevDome library 1.7.18.
 
 = 1.0.6 =
 Admin-bar blocked counter, CSV export of blocked requests, Bots By Type doughnut and a Top Scraper card. Blocking rules are unchanged.

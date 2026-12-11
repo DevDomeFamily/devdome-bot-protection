@@ -38,6 +38,13 @@ function devdbotp_on_core_beacon($data)
     }
 
     $ip_real = isset($data['ip']) ? (string) $data['ip'] : ''; // what enforcement flags
+    if (function_exists('devdbotp_client_ip')) {
+        $seen = (string) devdbotp_client_ip(); // the address the engine checks on every request (trusted proxies honoured)
+        if ($seen !== '') {
+            // The proxy itself = every visitor at once: the session is kept (without an address), nothing is flagged.
+            $ip_real = (function_exists('devdbotp_is_trusted_proxy') && devdbotp_is_trusted_proxy($seen)) ? '' : $seen;
+        }
+    }
     $ip      = $ip_real;                                         // what gets stored
     $anon = devdbotp_get_setting('anonymize_ips', 0);
     if ($ip !== '' && ($anon || !empty($GLOBALS['devdbotp_settings_read_failed'])) && function_exists('devdbotp_anonymize_ip')) {

@@ -170,14 +170,16 @@ function devdbotp_handle_export()
     if (function_exists('set_time_limit')) {
         @set_time_limit(0); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- hosts may forbid it; the export then runs within the default limit.
     }
-    while (ob_get_level() > 0) {
-        ob_end_flush();
+    for ($left = ob_get_level(); $left > 0; $left--) {
+        if (!@ob_end_flush()) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a buffer that cannot be removed answers false with a notice; the export then streams through it.
+            break;
+        }
     }
     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- streaming CSV rows to php://output for a nonce + capability gated admin download.
     $out = fopen('php://output', 'w');
     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- the BOM goes to the same php://output stream as the rows below.
     fwrite($out, "\xEF\xBB\xBF"); // UTF-8 BOM: Excel opens it as UTF-8 without the import wizard
-    fputcsv($out, array('time', 'ip', 'country', 'action', 'type', 'risk', 'reason', 'method', 'path', 'user_agent', 'referer', 'network', 'datacenter'));
+    fputcsv($out, array('time', 'ip', 'country', 'action', 'type', 'risk', 'reason', 'method', 'path', 'user_agent', 'referer', 'network', 'datacenter'), ',', '"', '\\');
 
     $last  = 0;
     $total = 0;
@@ -192,7 +194,7 @@ function devdbotp_handle_export()
             500
         ), ARRAY_A);
         if (devdbotp_db_guard_failed()) {
-            fputcsv($out, array(devdbotp_db_guard_message()));
+            fputcsv($out, array(devdbotp_db_guard_message()), ',', '"', '\\');
             $cut = true;
             break;
         }
@@ -217,14 +219,14 @@ function devdbotp_handle_export()
                 (string) $r['referer'],
                 (string) $r['asn_org'],
                 !empty($r['is_datacenter']) ? 'yes' : 'no',
-            )));
+            )), ',', '"', '\\');
         }
         flush();
     } while (count($rows) === 500);
     devdbotp_db_guard_end();
     fputcsv($out, array($cut
         ? sprintf('# export stopped after %d rows (database read failed); the file is incomplete', $total)
-        : sprintf('# end of export, %d rows', $total)));
+        : sprintf('# end of export, %d rows', $total)), ',', '"', '\\');
     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- php://output
     fclose($out);
     exit;

@@ -942,7 +942,10 @@ add_action('admin_init', function () {
     // old anthropic tokens, so nothing to expand there.)
     if ((int) devdbotp_get_setting('kb_catalog_v', 1) < 2) {
         $blocked = devdbotp_kb_blocked();
-        if (in_array('openai', $blocked, true)) {
+        // Full read 11 Dec 2026: only a list the owner SAVED is expanded. A new install has no saved list (it runs on
+        // the default one), and expanding that blocked OpenAI search and ChatGPT user requests on every new site,
+        // robots.txt line included, although the catalog recommends allowing both.
+        if (is_array(devdbotp_get_setting('known_bots_blocked', null)) && in_array('openai', $blocked, true)) {
             $blocked = array_values(array_unique(array_merge($blocked, array('oaisearch', 'chatgptuser'))));
             devdbotp_kb_set_local($blocked); // marked pending + a queued push, so the dashboard's older list cannot undo the split
             unset($GLOBALS['devdbotp_cache']);

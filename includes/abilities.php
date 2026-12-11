@@ -111,10 +111,10 @@ function devdbotp_ability_rule_row($r)
     return array(
         'id'       => (int) $r['id'],
         'enabled'  => !empty($r['enabled']),
-        'name'     => devdbotp_ability_redact((string) $r['name']),
+        'name'     => devdbotp_ability_redact((string) $r['name'], false),
         'field'    => (string) $r['match_field'],
         'operator' => (string) $r['operator'],
-        'pattern'  => devdbotp_ability_redact((string) $r['pattern']),
+        'pattern'  => devdbotp_ability_redact((string) $r['pattern'], false),
         'action'   => (string) $r['action'],
     );
 }
@@ -324,7 +324,7 @@ function devdbotp_ability_list_recent_events($input = array())
             'id'           => (int) $r['id'],
             'time'         => (string) $r['created_at'],
             'ip'           => function_exists('devdbotp_anonymize_ip') ? (string) devdbotp_anonymize_ip((string) $r['ip_text']) : '', // agent output never carries a full visitor address
-            'path'         => devdbotp_ability_redact((string) strtok((string) $r['path'], '?')), // never the query string, never an address in the path
+            'path'         => devdbotp_ability_redact((string) strtok((string) $r['path'], '?'), false), // never the query string, never an address in the path
             'user_agent'   => devdbotp_ability_redact(substr((string) $r['user_agent'], 0, 200)), // B10: attacker-chosen text, capped
             'bot_category' => (string) $r['bot_category'],
             'action'       => (string) $r['action'],
@@ -379,8 +379,13 @@ function devdbotp_ability_clear_statistics($input = array())
     return array('cleared' => true);
 }
 
-/** Agent output never carries an e-mail address or a token-looking query value. */
-function devdbotp_ability_redact($s)
+/**
+ * Agent output never carries an e-mail address or a token-looking query value.
+ * $fs_paths = false for a request path, a rule pattern and a rule name (full read, 11 Dec 2026): those are URL paths
+ * the visitor or the owner wrote, and the three file-system rules at the end turned every one with three or more
+ * segments (/wp-json/wp/v2/users, /blog/2026/12/post/) into " [path]", so an agent could not see what was requested.
+ */
+function devdbotp_ability_redact($s, $fs_paths = true)
 {
     $s = preg_replace('/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i', '[email]', (string) $s);
     if (function_exists('devdbotp_anonymize_ip')) { // an address inside a path, a user agent or a reason is masked like the ip field
@@ -401,6 +406,9 @@ function devdbotp_ability_redact($s)
     $s = preg_replace_callback('/((?:token|key|secret|pass|password|auth|sig|bearer|cookie|session)[a-z_-]*[\'"]?\s*[=:,]\s*)((?:"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\'|(?:bearer|basic|token|digest)\s+[^&\n]+|[^&\n]+)(?:\n[ \t]+[^\n]*)*)/i', function ($m) { // an escaped quote inside a quoted value does not end it
         return $m[1] . '[redacted]' . str_repeat("\n", substr_count($m[2], "\n")); // the line count around it stays true
     }, $s);
+    if (!$fs_paths) {
+        return $s;
+    }
     $s = preg_replace('#(?:^|[\s=:"\'])[A-Za-z]:(?:\\\\[^\\\\/:*?"<>|\r\n]+){2,}#', ' [path]', $s);                          // a Windows path (spaces allowed in its folders)
     $s = preg_replace('#(?:^|[\s=:"\'])/(?:var|srv|home|usr|etc|opt|tmp|root|mnt|media|private|Users|Volumes|Applications|www|data|app)(?:/[^/\s"\'\n]+(?: [^/\s"\'\n]+)*)*(?![\w-])#', ' [path]', $s); // a server path under a usual root, the root alone too, spaces in its folders allowed
     return preg_replace('#(?:^|[\s=:"\'])(?:[A-Za-z]:)?(?:[\\\\/][\w.-]+){3,}#', ' [path]', $s);                          // absolute file system paths (three or more segments, / or \), also after = : or a quote
@@ -413,14 +421,15 @@ function devdbotp_ability_secret_key($k)
 }
 
 /** The same redaction over a whole answer: every string in a nested array, and a WP_Error's message and data. */
-function devdbotp_ability_redact_deep($v)
+function devdbotp_ability_redact_deep($v, $fs_paths = true)
 {
     if (is_string($v)) {
-        return devdbotp_ability_redact($v);
+        return devdbotp_ability_redact($v, $fs_paths);
     }
     if (is_array($v)) {
         foreach ($v as $k => $x) {
-            $v[$k] = devdbotp_ability_secret_key($k) ? '[redacted]' : devdbotp_ability_redact_deep($x); // a field NAMED like a secret loses its value whatever it looks like
+            // a request path, a rule pattern and a rule name are URL text, not server paths (see devdbotp_ability_redact)
+            $v[$k] = devdbotp_ability_secret_key($k) ? '[redacted]' : devdbotp_ability_redact_deep($x, $fs_paths && !in_array($k, array('path', 'pattern', 'name'), true)); // a field NAMED like a secret loses its value whatever it looks like
         }
         return $v;
     }

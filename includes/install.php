@@ -20,8 +20,11 @@ function devdbotp_activate($network_wide = false)
 
     // name/value settings store
     require_once ABSPATH . 'wp-admin/includes/upgrade.php'; // dbDelta
+    // id is BIGINT UNSIGNED (audit 1 Dec 2026): the traffic counters are written with INSERT ... ON DUPLICATE KEY
+    // UPDATE, and InnoDB uses up an id on every such write, so the old signed MEDIUMINT (8,388,607 values) could
+    // run out on a busy site. dbDelta widens an existing column on the next version check.
     dbDelta("CREATE TABLE {$p}settings (
-        id mediumint(9) NOT NULL AUTO_INCREMENT,
+        id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
         setting_name varchar(191) NOT NULL,
         setting_value longtext NOT NULL,
         PRIMARY KEY  (id),
@@ -84,12 +87,17 @@ function devdbotp_activate($network_wide = false)
         total_blocks bigint unsigned DEFAULT 0,
         total_challenges bigint unsigned DEFAULT 0,
         last_checked_at datetime NULL,
+        last_block_at datetime NULL,
         expires_at datetime NULL,
         PRIMARY KEY  (ip),
         KEY idx_ip_text (ip_text),
         KEY idx_asn (asn),
         KEY idx_expires_at (expires_at)
     ) $charset_collate;");
+    // last_block_at (new): the time of the last block counted against the address. A block count is only as old as
+    // that; rows counted before the column existed start from their last recorded visit, so they expire as well.
+    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal table name, no outside value.
+    $wpdb->query("UPDATE {$p}ip_reputation SET last_block_at = last_seen WHERE total_blocks > 0 AND last_block_at IS NULL");
 
     // sessions (blueprint §12.3)
     dbDelta("CREATE TABLE {$p}sessions (
@@ -201,9 +209,34 @@ add_action('admin_init', function () {
     if (get_option('devdbotp_db_version', '') === DEVDBOTP_VERSION) {
         return;
     }
+    // Codex audit 1 Dec 2026 (PL-BOT-PROTECTION-P3-7): the marker used to be written whatever the setup did,
+    // so a site whose tables could not be created was recorded as set up and never repaired. It is written
+    // only when the tables and the defaults are really there. A failed setup is tried again, at most once
+    // every five minutes, so a site that cannot create tables does not rerun the whole setup on every page.
+    if (get_transient('devdbotp_setup_retry')) {
+        return;
+    }
     devdbotp_activate();
-    update_option('devdbotp_db_version', DEVDBOTP_VERSION, false);
+    if (devdbotp_schema_ready()) {
+        update_option('devdbotp_db_version', DEVDBOTP_VERSION, false);
+        return;
+    }
+    set_transient('devdbotp_setup_retry', 1, 5 * MINUTE_IN_SECONDS);
 }, 0);
+
+/** True when every table this plugin needs exists and the settings defaults are in. */
+function devdbotp_schema_ready()
+{
+    global $wpdb;
+    foreach (array('settings', 'events', 'ip_reputation', 'sessions', 'rules') as $table) {
+        $name  = $wpdb->prefix . 'devdbotp_' . $table;
+        $found = $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($name)));
+        if (!is_string($found) || 0 !== strcasecmp($found, $name)) {
+            return false;
+        }
+    }
+    return (int) $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->prefix}devdbotp_settings") > 0;
+}
 
 /** Builds before 1.0.1 wrote an early-block mu-plugin and a Safe Mode flag file; remove them once (never through a link).
  *  Also on admin_init: an update through the plugin screen re-runs no activation hook, and the old file must not keep enforcing. */

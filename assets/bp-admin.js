@@ -20,7 +20,7 @@
     (function () {
         if (!window.history || !history.replaceState || !window.URL) { return; }
         var u = new URL(location.href), hit = false;
-        ['bp_saved', 'bp_cf', 'bp_imported', 'bp_import_err', 'bp_feeds_refreshed', 'bp_dberr'].forEach(function (k) { if (u.searchParams.has(k)) { u.searchParams.delete(k); hit = true; } });
+        ['bp_saved', 'bp_cf', 'bp_imported', 'bp_imported_local', 'bp_import_err', 'bp_feeds_refreshed', 'bp_feeds_failed', 'bp_cleared', 'bp_error', 'bp_dberr'].forEach(function (k) { if (u.searchParams.has(k)) { u.searchParams.delete(k); hit = true; } });
         if (hit) { history.replaceState(null, '', u.toString()); }
     })();
     app.addEventListener('submit', clearFlash, true);

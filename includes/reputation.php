@@ -54,8 +54,8 @@ function devdbotp_record_reputation($ip, $result, $cf = array(), $blocked = fals
          VALUES (%s, %s, %s, %s, %s, %d, %d, %d, 1, %d, %d, %s)
          ON DUPLICATE KEY UPDATE
             last_seen        = VALUES(last_seen),
-            country          = COALESCE(VALUES(country), country),
-            asn              = COALESCE(VALUES(asn), asn),
+            country          = COALESCE(NULLIF(VALUES(country), ''), country),
+            asn              = COALESCE(NULLIF(VALUES(asn), 0), asn),
             is_datacenter    = GREATEST(is_datacenter, VALUES(is_datacenter)),
             spamhaus_drop    = GREATEST(spamhaus_drop, VALUES(spamhaus_drop)),
             total_requests   = total_requests + 1,
@@ -74,6 +74,16 @@ function devdbotp_record_reputation($ip, $result, $cf = array(), $blocked = fals
         $chl,
         $now
     ));
+
+    // The time of this block, in a statement of its own: on a site that was updated but whose tables were not yet
+    // brought up to date (that happens on the next admin page) the column is missing, and the count above must
+    // still be written.
+    if ($blk) {
+        $shown = $wpdb->suppress_errors(true);
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal table name; values prepared.
+        $wpdb->query($wpdb->prepare("UPDATE $t SET last_block_at = %s WHERE ip = %s", $now, $packed));
+        $wpdb->suppress_errors($shown);
+    }
 
     devdbotp_maybe_refresh_bad_ips();
 }
@@ -144,10 +154,18 @@ function devdbotp_prune_reputation()
         $retention = 90;
     }
     $t = devdbotp_reputation_table();
+    $cutoff = gmdate('Y-m-d H:i:s', time() - $retention * DAY_IN_SECONDS);
+    // A BLOCK COUNT EXPIRES WITH ITS LAST BLOCK, the row with its last visit. An address that keeps getting logged
+    // visits kept its old blocks for ever: nine blocks from months ago plus one new one made a repeat offender of a
+    // shared address, and an address listed wrongly never left the list.
+    $shown = $wpdb->suppress_errors(true); // (no column yet on a site not brought up to date: nothing expires, as before)
+    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal table name; cutoff prepared.
+    $wpdb->query($wpdb->prepare("UPDATE $t SET total_blocks = 0 WHERE total_blocks > 0 AND last_block_at IS NOT NULL AND last_block_at < %s", $cutoff));
+    $wpdb->suppress_errors($shown);
     // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- internal table name; cutoff prepared.
     $wpdb->query($wpdb->prepare(
         "DELETE FROM $t WHERE last_seen < %s",
-        gmdate('Y-m-d H:i:s', time() - $retention * DAY_IN_SECONDS)
+        $cutoff
     ));
     devdbotp_rebuild_bad_ips();
 }

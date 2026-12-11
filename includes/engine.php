@@ -55,10 +55,15 @@ function devdbotp_run()
         return; // the chain named no client, so the address is the owner's own proxy = every visitor at once: never flagged, limited or blocked
     }
     $ua = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '';
-    $path = isset($_SERVER['REQUEST_URI']) ? (string) strtok(sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])), '?') : '/'; // the path only: a reset token or key in the query string is never stored
+    $path = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(rawurldecode((string) strtok((string) wp_unslash($_SERVER['REQUEST_URI']), '?'))) : '/'; // the path only: a reset token or key in the query string is never stored. Decoded BEFORE it is sanitized: the sanitizer removes %XX octets, so /caf%C3%A9/ became /caf/ and missed its rule
     // Security review 2026-10-19: rules, rate limits and the endpoint classes match the DECODED path, so
     // /wp-%6Cogin.php is /wp-login.php; a REST call made as /?rest_route=/wp/v2/users (the query form the
     // path-only read dropped) is matched and counted as /wp-json/wp/v2/users. Only the route is kept.
+    if ($path === '' && isset($_SERVER['REQUEST_URI'])) {
+        // Bytes that are no UTF-8 once decoded (an old Latin-1 link): the sanitizer answers '' for the whole path.
+        // Then the path is read the way it was before: sanitized first, so its valid part still matches a rule.
+        $path = (string) strtok(sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])), '?');
+    }
     $path = rawurldecode($path);
     if (isset($_GET['rest_route']) && is_string($_GET['rest_route']) && ($path === '/' || $path === '/index.php')) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only routing, nothing acted on
         $rr = rawurldecode(sanitize_text_field(wp_unslash($_GET['rest_route']))); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
@@ -89,6 +94,13 @@ function devdbotp_run()
 
     // Rate limiting (stateful — kept out of the pure scorer). Never throttles verified
     // bots or public pages; catches floods on the login/XML-RPC + REST endpoints.
+    // A flood or a burst is something the address did itself: it raises own_action (what counts for reputation) the
+    // same way it raises the final action.
+    $own_up = static function (array $r, $act) {
+        $rank = array('allow' => 0, 'off' => 0, 'log' => 1, 'challenge' => 2, 'block' => 3);
+        $own  = isset($r['own_action']) ? (string) $r['own_action'] : (string) $r['action'];
+        return (isset($rank[$act], $rank[$own]) && $rank[$act] > $rank[$own]) ? $act : $own;
+    };
     $rl_action = devdbotp_get_setting('rate_limit_action', 'log');
     if ($rl_action !== 'off' && $result['category'] !== 'verified_bot' && empty($result['exempt'])) {
         $cls = devdbotp_endpoint_type($path);
@@ -96,6 +108,7 @@ function devdbotp_run()
             list($limit, $window) = devdbotp_rate_config($cls);
             if (devdbotp_rate_hit($ip, $cls, $limit, $window)) {
                 $result['labels'][] = 'rate_limit';
+                $result['own_action'] = $own_up($result, $rl_action);
                 if ($result['category'] === 'human') {
                     $result['category'] = 'rate_limit';
                     $result['is_bot'] = true;
@@ -119,6 +132,7 @@ function devdbotp_run()
         list($vlimit, $vwindow) = devdbotp_velocity_config();
         if (devdbotp_rate_hit($ip, 'velocity', $vlimit, $vwindow)) {
             $result['labels'][] = 'velocity';
+            $result['own_action'] = $own_up($result, $vel_action);
             if ($result['category'] === 'human') {
                 $result['category'] = 'velocity';
                 $result['is_bot'] = true;
@@ -152,8 +166,13 @@ function devdbotp_run()
         devdbotp_log_event($ip, $ua, $path, $method, $result, $enforce, $cf);
         // IP reputation memory (bots only): count the DECISION so the repeat-offender
         // list builds during Watch soak too, ready the moment you flip to Live.
-        if (function_exists('devdbotp_record_reputation')) {
-            devdbotp_record_reputation($ip, $result, $cf, ($result['action'] === 'block'));
+        // Only what the request and the address earned by themselves counts (own_action, devdbotp_detect): a visit whose
+        // signals are "this network was caught at the trap", "this network is on Bot Radar" or "already a repeat
+        // offender" is logged, but adds nothing to the address's record. Ten such visits made a repeat offender of an
+        // ordinary visitor, the list goes to Bot Radar, and an entry renewed itself with every blocked visit.
+        $own = isset($result['own_action']) ? (string) $result['own_action'] : (string) $result['action'];
+        if (function_exists('devdbotp_record_reputation') && !in_array($own, array('allow', 'off'), true)) {
+            devdbotp_record_reputation($ip, $result, $cf, ($result['action'] === 'block' && $own === 'block'));
         }
     } elseif (!devdbotp_is_beacon_request($path)) { // the library's own beacon is not a page view
         devdbotp_bump(array('stat_humans_seen', 'stat_day_' . $day . '_humans', 'stat_hour_' . $hour . '_humans')); // one write per human page view

@@ -151,7 +151,7 @@ function devdbotp_fleet_collect_raw_honeypot($limit = 2000)
     // `ip` is packed binary (INET6); `ip_text` holds the readable string — use that.
     devdbotp_db_reset_error();
     $rows = $wpdb->get_results($wpdb->prepare(
-        "SELECT DISTINCT asn, ip_text FROM `$t` WHERE bot_category = 'honeypot' AND asn > 0 AND ip_text <> '' "
+        "SELECT DISTINCT asn, ip_text FROM `$t` WHERE bot_category = 'honeypot' AND reason = 'hit hidden honeypot trap link' AND asn > 0 AND ip_text <> '' "
         . "AND created_at > (NOW() - INTERVAL 14 DAY) LIMIT %d",
         (int) $limit
     ), ARRAY_A);

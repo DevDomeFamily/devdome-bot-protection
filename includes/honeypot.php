@@ -230,7 +230,7 @@ function devdbotp_rebuild_honeypot_asns()
         $page = $wpdb->get_results($wpdb->prepare(
             "SELECT asn, COUNT(DISTINCT ip_text) AS ips, COUNT(*) AS hits, COUNT(DISTINCT DATE(created_at)) AS days
                FROM $t
-              WHERE bot_category = 'honeypot' AND asn IS NOT NULL AND asn > 0 AND ip_text <> ''
+              WHERE bot_category = 'honeypot' AND reason = 'hit hidden honeypot trap link' AND asn IS NOT NULL AND asn > 0 AND ip_text <> ''
               GROUP BY asn HAVING ips >= %d AND days >= 2 ORDER BY ips DESC, asn ASC LIMIT 1000 OFFSET %d",
             $k,
             $offset

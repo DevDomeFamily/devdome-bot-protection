@@ -725,22 +725,22 @@ function devdbotp_handle_rules_save()
     }
     $ok = false !== devdbotp_set_site_state(array('rule_actions' => $actions)); // saved and sent to the dashboard in one place
 
-    $rl  = isset($_POST['bp_rate_action']) ? sanitize_text_field(wp_unslash($_POST['bp_rate_action'])) : 'block';
+    $rl  = isset($_POST['bp_rate_action']) ? sanitize_text_field(wp_unslash($_POST['bp_rate_action'])) : 'log'; // the shipped default (install.php), as the engine reads it
     $vel = isset($_POST['bp_velocity_action']) ? sanitize_text_field(wp_unslash($_POST['bp_velocity_action'])) : 'log';
     $ro  = isset($_POST['bp_repeat_action']) ? sanitize_text_field(wp_unslash($_POST['bp_repeat_action'])) : 'block';
     $rt  = isset($_POST['bp_repeat_threshold']) ? (int) $_POST['bp_repeat_threshold'] : 10;
-    $beh = isset($_POST['bp_behavior_action']) ? sanitize_text_field(wp_unslash($_POST['bp_behavior_action'])) : 'block';
+    $beh = isset($_POST['bp_behavior_action']) ? sanitize_text_field(wp_unslash($_POST['bp_behavior_action'])) : 'log';
     $fa  = isset($_POST['bp_fleet_action']) ? sanitize_text_field(wp_unslash($_POST['bp_fleet_action'])) : 'log';
     $hpa = isset($_POST['bp_honeypot_action']) ? sanitize_text_field(wp_unslash($_POST['bp_honeypot_action'])) : 'log';
     $hk  = isset($_POST['bp_honeypot_min_ips']) ? (int) $_POST['bp_honeypot_min_ips'] : 3;
     $three = array('off', 'log', 'block');
     // The ten plain settings as ONE save: written, read back, and put back on any failure (devdbotp_settings_batch).
     $ok = $ok && devdbotp_settings_batch(array(
-        'rate_limit_action'        => in_array($rl, $three, true) ? $rl : 'block',
+        'rate_limit_action'        => in_array($rl, $three, true) ? $rl : 'log',
         'velocity_action'          => in_array($vel, $three, true) ? $vel : 'log',
         'repeat_offender_action'   => in_array($ro, $three, true) ? $ro : 'block',
         'repeat_offender_threshold' => max(2, min(1000, $rt)),
-        'behavior_action'          => in_array($beh, $three, true) ? $beh : 'block',
+        'behavior_action'          => in_array($beh, $three, true) ? $beh : 'log',
         'fleet_enabled'            => isset($_POST['bp_fleet_enabled']) ? 1 : 0,
         'fleet_action'             => in_array($fa, $three, true) ? $fa : 'log',
         'honeypot_action'          => in_array($hpa, $three, true) ? $hpa : 'log',
@@ -928,6 +928,7 @@ function devdbotp_import_valid($key, $val)
         case 'repeat_offender_threshold': return is_numeric($val) && (int) $val >= 2 && (int) $val <= 1000;
         case 'honeypot_asn_min_ips':      return is_numeric($val) && (int) $val >= 2 && (int) $val <= 50; // the same range the Rules tab enforces
         case 'timezone':         return is_string($val) && ($val === '' || in_array($val, timezone_identifiers_list(), true));
+        case 'trusted_proxies':  return is_string($val) && strlen($val) <= 4000; // free text like the Settings tab's box; entries that are no range are named there
         case 'rule_actions':
             if (!is_array($val)) { return false; }
             $keys = array();
@@ -1001,7 +1002,10 @@ function devdbotp_config_current($key)
         case 'repeat_offender_threshold': return max(2, min(1000, (int) devdbotp_get_setting($key, 10)));
         case 'honeypot_asn_min_ips':      return max(2, min(50, (int) devdbotp_get_setting($key, 3)));
         case 'timezone':          return (string) devdbotp_get_setting('timezone', '');
+        case 'trusted_proxies':   return (string) devdbotp_get_setting('trusted_proxies', '');
         case 'fleet_enabled':     return (int) devdbotp_get_setting('fleet_enabled', 0) === 1 ? 1 : 0;
+        case 'rate_limit_action':
+        case 'behavior_action':
         case 'velocity_action':
         case 'honeypot_action':
         case 'fleet_action':      return (string) devdbotp_get_setting($key, 'log');   // the same defaults the Rules tab uses
@@ -1040,6 +1044,9 @@ function devdbotp_apply_config($key, $val)
             break;
         case 'timezone':
             if (is_string($val) && ($val === '' || in_array($val, timezone_identifiers_list(), true))) { $ok = false !== devdbotp_set_site_state(array('timezone' => $val)); } else { $ok = false; }
+            break;
+        case 'trusted_proxies':
+            if (is_string($val) && strlen($val) <= 4000) { $ok = devdbotp_update_setting($key, sanitize_textarea_field($val)); } else { $ok = false; }
             break;
         case 'custom_rules': // added, never replaced: an import adds the rules it does not have yet (same field, operator, pattern, action)
             if (!is_array($val) || count($val) > 200) { $ok = false; break; } // more than the plugin holds: refused as a whole, nothing half-imported
@@ -1863,7 +1870,7 @@ function devdbotp_render_rules_tab()
     $in      = $days === 1 ? 'in the last 24 hours' : 'in the last ' . $ranges[$days];
     $counts  = devdbotp_rule_counts($days);
     $opts    = array('allow' => 'Allow', 'log' => 'Log', 'block' => 'Block');
-    $rl      = devdbotp_get_setting('rate_limit_action', 'block');
+    $rl      = devdbotp_get_setting('rate_limit_action', 'log'); // the same fallback the engine uses: the screen never shows Block while the engine logs
     $rl_opts = array('off' => 'Off', 'log' => 'Log', 'block' => 'Block');
     $vel     = devdbotp_get_setting('velocity_action', 'log');
     $fleet_on  = (int) devdbotp_get_setting('fleet_enabled', 0);
@@ -1877,7 +1884,7 @@ function devdbotp_render_rules_tab()
     $bad_map   = devdbotp_get_setting('bp_bad_ips', array());
     $bad_count = is_array($bad_map) ? count($bad_map) : 0;
     $custom_rules_all = function_exists('devdbotp_all_custom_rules') ? devdbotp_all_custom_rules() : array();
-    $beh        = devdbotp_get_setting('behavior_action', 'block');
+    $beh        = devdbotp_get_setting('behavior_action', 'log');
     $beh_opts   = array('off' => 'Off', 'log' => 'Log', 'block' => 'Block');
     $auto_count = function_exists('devdbotp_automated_session_count') ? devdbotp_automated_session_count($days) : 0;
     $beh_map    = devdbotp_get_setting('bp_behavior_ips', array());
@@ -2407,12 +2414,13 @@ function devdbotp_render_settings_tab()
 
     $cfg = array();
     foreach (devdbotp_config_keys() as $k) {
-        if ($k === 'rule_actions') {
-            $cfg[$k] = devdbotp_rule_actions();
-        } elseif ($k === 'known_bots_blocked') {
-            $cfg[$k] = devdbotp_kb_blocked();
-        } else {
-            $cfg[$k] = devdbotp_get_setting($k, '');
+        // Full read 11 Dec 2026: the export holds only values the import accepts. It used to print the raw rows, so an
+        // old 'off' rule action, a bot id only the dashboard knows or a legacy protection level made the site's own
+        // export fail on import ("did not look like valid exported JSON").
+        if ($k === 'known_bots_blocked') {
+            $cfg[$k] = array_values(array_intersect(array_map('strval', devdbotp_kb_blocked()), devdbotp_kb_all_ids()));
+        } elseif ($k !== 'custom_rules') {
+            $cfg[$k] = devdbotp_config_current($k);
         }
     }
     if (function_exists('devdbotp_all_custom_rules')) {
@@ -2523,7 +2531,7 @@ function devdbotp_render_settings_tab()
                     <span class="dd-hint" style="margin:0;">Last synced <?php echo $fetched ? esc_html(human_time_diff($fetched) . ' ago') : 'never'; ?>. Feeds sync daily from the DevDome service and are matched locally. <?php devdbotp_tip('Verified bot patterns, the published verified bot IP ranges (Google, Bing, Apple, OpenAI), datacenter networks and the Spamhaus DROP blocklist. Only the lists are downloaded; no visitor data leaves the site.'); ?></span>
                 </form>
                 <?php else : ?>
-                <p class="dd-hint" style="margin:14px 0 0;">The lists are not downloaded while Outside Lookups is off (Privacy, above).</p>
+                <p class="dd-hint" style="margin:14px 0 0;">The lists are not downloaded while Outside Lookups is off (Data And Privacy, below).</p>
                 <?php endif; ?>
             </div>
         </section>
