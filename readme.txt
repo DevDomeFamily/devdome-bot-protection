@@ -4,7 +4,7 @@ Tags: bot blocker, block ai crawlers, bad bots, crawler control, bot traffic
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.1.0
+Stable tag: 1.1.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -284,6 +284,11 @@ Those two build inputs are not included in the distributed package. Ask for them
 
 == Changelog ==
 
+= 1.1.1 =
+* iCloud Private Relay: visitors on Apple's relay networks (Cloudflare, Fastly, Akamai) are no longer counted as datacenter traffic. With "Datacenter traffic" set to Block, iPhone and Mac users on Private Relay could be blocked.
+* Those networks are never flagged as a trap network or a Bot Radar network. An address on them is still judged by what it does itself.
+* A relay address that was blocked only as datacenter traffic does not stay a repeat offender: those block counts are cleared once. Addresses blocked for any other reason keep their record.
+
 = 1.1.0 =
 * Shared DevDome library 1.7.18.
 * Repeat offenders: only what an address did itself counts against it. A visit that was flagged because its network is on Bot Radar or was caught at the trap, or because the address is already listed, adds nothing to its record.
@@ -356,6 +361,9 @@ Those two build inputs are not included in the distributed package. Ask for them
 * First public release.
 
 == Upgrade Notice ==
+
+= 1.1.1 =
+Visitors on iCloud Private Relay are no longer treated as datacenter traffic.
 
 = 1.1.0 =
 Fairer repeat-offender counting, block counts that expire after 90 days, and the shared DevDome library 1.7.18.

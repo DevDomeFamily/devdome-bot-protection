@@ -89,6 +89,7 @@ function devdbotp_activate($network_wide = false)
         last_checked_at datetime NULL,
         last_block_at datetime NULL,
         expires_at datetime NULL,
+        relay_reset_done tinyint(1) NOT NULL DEFAULT 0,
         PRIMARY KEY  (ip),
         KEY idx_ip_text (ip_text),
         KEY idx_asn (asn),
@@ -218,11 +219,161 @@ add_action('admin_init', function () {
     }
     devdbotp_activate();
     if (devdbotp_schema_ready()) {
-        update_option('devdbotp_db_version', DEVDBOTP_VERSION, false);
-        return;
+        // The one-time relay reset (below) must have succeeded before this version counts as set up.
+        if (devdbotp_forget_relay_blocks()) {
+            update_option('devdbotp_db_version', DEVDBOTP_VERSION, false);
+            return;
+        }
     }
     set_transient('devdbotp_setup_retry', 1, 5 * MINUTE_IN_SECONDS);
 }, 0);
+
+/**
+ * 1.1.1: block counts that addresses on the consumer relay networks (devdbotp_relay_asns) earned ONLY for being
+ * "datacenter traffic" are forgotten once. Until 15 Dec 2026 the DevDome list named those networks as datacenters, so
+ * with "Datacenter traffic" set to Block an iPhone user on iCloud Private Relay was blocked, and after ten blocks the
+ * shared relay address became a repeat offender that stays blocked whatever the list says.
+ * An address is reset only when the event log accounts for its whole count: it holds at least as many blocks that
+ * carry the datacenter label and nothing else as the address has blocks, and no block of that address with any other
+ * reason (a scanner path, a bad user agent, Spamhaus, a rule of yours). Blocks that only say "repeat offender" prove
+ * nothing either way. An address the log cannot account for (anonymized log, pruned events) keeps its count: it
+ * expires by itself 90 days after its last block.
+ * Returns true when the work is done and its marker is stored, false when a read or a write failed: it is tried
+ * again on the next admin page or the next daily run.
+ */
+function devdbotp_forget_relay_blocks_run()
+{
+    global $wpdb;
+    if (!function_exists('devdbotp_relay_asns') || !function_exists('devdbotp_reputation_table') || !function_exists('devdbotp_rebuild_bad_ips')) {
+        return false;
+    }
+    if (get_option('devdbotp_relay_blocks_forgotten')) {
+        return true;
+    }
+    $t     = devdbotp_reputation_table();
+    $e     = $wpdb->prefix . 'devdbotp_events';
+    $relay = array_map('intval', array_keys(devdbotp_relay_asns()));
+    $marks = implode(',', array_fill(0, count($relay), '%d'));
+    $dc    = array('datacenter_asn' => 1, 'datacenter_asn_sensitive' => 1);
+    $threshold = max(2, (int) devdbotp_get_setting('repeat_offender_threshold', 10));
+    $after = '';
+    // relay_reset_done (1.1.1): set in the same write that clears an address's count, so an address is reset once and
+    // what it earns afterwards is never touched by a later attempt.
+    $conflict = false;
+    do { // page by page over the address text, so no address is skipped on a large table
+        devdbotp_db_reset_error();
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- one-time maintenance read of the plugin's own table; the placeholders are generated above, one per network.
+        $page = $wpdb->get_results($wpdb->prepare("SELECT ip_text, total_blocks, total_requests, asn FROM %i WHERE total_blocks > 0 AND relay_reset_done = 0 AND ip_text > %s AND asn IN ($marks) ORDER BY ip_text ASC LIMIT 200", array_merge(array($t, $after), $relay)));
+        if (!is_array($page) || devdbotp_db_failed()) {
+            return false;
+        }
+        if (!$page) {
+            break;
+        }
+        $blocks = array();
+        $net    = array(); // address => the network it was on when its count was read
+        $reqs   = array(); // address => its recorded requests
+        foreach ($page as $row) {
+            $blocks[$row->ip_text] = (int) $row->total_blocks;
+            $net[$row->ip_text]    = (int) $row->asn;
+            $reqs[$row->ip_text]   = (int) $row->total_requests;
+            $after = $row->ip_text;
+        }
+        $in = implode(',', array_fill(0, count($blocks), '%s'));
+        devdbotp_db_reset_error();
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- one-time maintenance read of the plugin's own table; the placeholders are generated above, one per address.
+        $events = $wpdb->get_results($wpdb->prepare("SELECT ip_text, asn, detector_labels FROM %i WHERE action IN ('block','would_block') AND ip_text IN ($in)", array_merge(array($e), array_keys($blocks))));
+        if (!is_array($events) || devdbotp_db_failed()) {
+            return false;
+        }
+        $dc_only = array(); // address => number of its logged blocks that are the datacenter label alone, on a relay network
+        $dc_rep  = array(); // address => number of its logged blocks that are the datacenter label plus "repeat offender"
+        $other   = array(); // address => it has a logged block that says anything else, or that cannot be read
+        foreach ($events as $ev) {
+            $labels = json_decode((string) $ev->detector_labels, true);
+            if (!is_array($labels) || !$labels) {
+                $other[$ev->ip_text] = 1;
+                continue;
+            }
+            $set = array_flip(array_map('strval', $labels));
+            if (array_diff_key($set, $dc + array('repeat_offender' => 1)) || !in_array((int) $ev->asn, $relay, true)) {
+                $other[$ev->ip_text] = 1;
+            } elseif (isset($set['repeat_offender'])) {
+                // Blocked as a repeat offender. Alone it is not in the address's count. With the datacenter label beside
+                // it, it is in the count only when "Datacenter traffic" was on Block at that moment, which the log does
+                // not say: see below.
+                if (array_intersect_key($set, $dc)) {
+                    $dc_rep[$ev->ip_text] = (int) ($dc_rep[$ev->ip_text] ?? 0) + 1;
+                }
+                continue;
+            } else {
+                $dc_only[$ev->ip_text] = (int) ($dc_only[$ev->ip_text] ?? 0) + 1;
+            }
+        }
+        foreach ($blocks as $ip => $count) {
+            // An address that is its own /24 (x.y.z.0) or /48: with "Anonymize IPs" the log files every neighbour's
+            // events under it, so its log is not its own. Left alone (the same rule as the privacy export).
+            if (isset($other[$ip]) || (function_exists('devdbotp_anonymize_ip') && devdbotp_anonymize_ip($ip) === $ip)) {
+                continue;
+            }
+            $own = (int) ($dc_only[$ip] ?? 0);
+            // The datacenter-plus-repeat blocks count as evidence only when the datacenter blocks alone already made
+            // the address a repeat offender: then nothing but the datacenter rule is behind the whole count.
+            // And only when the log is the complete record: every recorded request was a block, and the logged blocks
+            // are exactly that many (a stretch with an anonymized or pruned log leaves a gap, and the address stays).
+            if ($own < $count) {
+                $rep = (int) ($dc_rep[$ip] ?? 0);
+                if ($own < $threshold || $reqs[$ip] !== $count || $own + $rep !== $count) {
+                    continue;
+                }
+            }
+            // Only while the count and the network are still the ones that were accounted for.
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-time maintenance write to the plugin's own table.
+            $done = $wpdb->query($wpdb->prepare("UPDATE %i SET total_blocks = 0, relay_reset_done = 1 WHERE ip_text = %s AND total_blocks = %d AND total_requests = %d AND asn = %d AND relay_reset_done = 0", $t, $ip, $count, $reqs[$ip], $net[$ip]));
+            if ($done === false) {
+                return false;
+            }
+            if (!$done) {
+                $conflict = true; // the address was visited in between: it is judged again on the next run
+            }
+        }
+    } while (count($page) === 200);
+    // The repeat-offender list is rebuilt from the corrected counts, also when nothing changed on this run (an
+    // earlier run may have written the counts and failed here).
+    if (devdbotp_rebuild_bad_ips() === false || $conflict) {
+        return false;
+    }
+    update_option('devdbotp_relay_blocks_forgotten', 1, false);
+    return (bool) get_option('devdbotp_relay_blocks_forgotten');
+}
+
+/** One run at a time per site (a database lock). A run that finds the lock taken reports "not done". */
+function devdbotp_forget_relay_blocks()
+{
+    global $wpdb;
+    if (get_option('devdbotp_relay_blocks_forgotten')) {
+        return true;
+    }
+    $lock = 'devdbotp_relay_reset_' . md5(DB_NAME . $wpdb->prefix);
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a named lock, no table read.
+    if ((string) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 0)', $lock)) !== '1') {
+        return false;
+    }
+    // The daily run can come before any admin page of the new version: the column is added here if it is not there yet.
+    $col = function () use ($wpdb) {
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- schema check of the plugin's own table.
+        return (bool) $wpdb->get_var($wpdb->prepare('SHOW COLUMNS FROM %i LIKE %s', devdbotp_reputation_table(), 'relay_reset_done'));
+    };
+    if (!$col()) {
+        devdbotp_activate();
+    }
+    $done = $col() ? devdbotp_forget_relay_blocks_run() : false;
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- releases the named lock.
+    $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
+    return $done;
+}
+// A site that updates by itself has no admin page load: the daily job does the same once (the marker ends it).
+add_action('devdbotp_refresh_feeds', 'devdbotp_forget_relay_blocks', 5);
 
 /** True when every table this plugin needs exists and the settings defaults are in. */
 function devdbotp_schema_ready()

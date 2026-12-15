@@ -471,9 +471,31 @@ function devdbotp_fcrdns_check($ip)
     return false;
 }
 
+/**
+ * Consumer relay networks: Apple's iCloud Private Relay sends Safari users out through Cloudflare (13335),
+ * Fastly (54113) and Akamai (36183). The visitors behind them are people on an iPhone or a Mac, not servers:
+ * measured on all DevDome sites over 30 days, 81 to 98% of their page views were human. The DevDome list no longer
+ * names them (15 Dec 2026); this built-in copy covers a site whose stored list is older than that.
+ * A relay network is never "datacenter traffic", never a trap network and never a Bot Radar network. An address on
+ * it is still judged by everything it does itself (scanner paths, user agent, Spamhaus, your own rules).
+ */
+function devdbotp_relay_asns()
+{
+    return array(13335 => 1, 54113 => 1, 36183 => 1);
+}
+
+function devdbotp_is_relay_asn($asn)
+{
+    $relay = devdbotp_relay_asns();
+    return isset($relay[(int) $asn]);
+}
+
 /** Is this ASN a known datacenter/hosting ASN? (Delegates to the shared core.) */
 function devdbotp_is_datacenter_asn($asn, $feeds = null)
 {
+    if (devdbotp_is_relay_asn($asn)) {
+        return false;
+    }
     if ($feeds === null) {
         $feeds = devdbotp_feeds();
     }

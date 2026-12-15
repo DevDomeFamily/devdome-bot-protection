@@ -29,6 +29,10 @@ function devdbotp_honeypot_isp_safelist()
         852, 577, 812, 5089, 5607, 3320, 3209, 3215, 12322, 55836, 24560,
         12876, 6739, 3352, 6147, 4837, 9829, 9498, 3269, 12389, 6805, 1267,
     );
+    // Consumer relay networks (iCloud Private Relay): people, never flagged as a network (devdbotp_relay_asns).
+    if (function_exists('devdbotp_relay_asns')) {
+        $base = array_merge($base, array_keys(devdbotp_relay_asns()));
+    }
     // Owner-added safelist (the "Never flag this network" admin action): a false-positive eyeball
     // net the owner cleared must stay cleared across rebuilds, so it lives in the safelist gate too.
     $extra = devdbotp_get_setting('honeypot_isp_extra', array());
@@ -286,6 +290,9 @@ function devdbotp_asn_honeypot_flagged($asn)
     $asn = (int) $asn;
     if ($asn <= 0) {
         return false;
+    }
+    if (function_exists('devdbotp_is_relay_asn') && devdbotp_is_relay_asn($asn)) {
+        return false; // a consumer relay network (iCloud Private Relay) is never a trap network, whatever the stored map says
     }
     $map = devdbotp_get_setting('bp_honeypot_asns', array());
     return is_array($map) && isset($map[$asn]);

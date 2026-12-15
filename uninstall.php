@@ -18,6 +18,7 @@ function devdbotp_uninstall_site()
     }
 
     delete_option('devdbotp_db_version'); // the setup marker (1.0.5)
+    delete_option('devdbotp_relay_blocks_forgotten'); // the one-time relay reset marker (1.1.1)
     wp_unschedule_hook('devdbotp_refresh_feeds');
     wp_unschedule_hook('devdbotp_kb_sync');
     wp_unschedule_hook('devdbotp_kb_push_event');

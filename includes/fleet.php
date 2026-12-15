@@ -113,6 +113,9 @@ function devdbotp_asn_in_fleet($asn)
     if ($asn <= 0 || !devdbotp_fleet_on()) {
         return false;
     }
+    if (function_exists('devdbotp_is_relay_asn') && devdbotp_is_relay_asn($asn)) {
+        return false; // a consumer relay network (iCloud Private Relay) is never a Bot Radar network
+    }
     $map = devdbotp_get_setting('fleet_asns', array());
     return is_array($map) && isset($map[$asn]);
 }
